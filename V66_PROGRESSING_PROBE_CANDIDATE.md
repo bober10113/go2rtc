@@ -50,3 +50,24 @@ Deploy only after explicit authorization, preserving the v65 binary/configuratio
 and verifying the installed hash, one process, fresh recordings and playback.
 Ask before reverting. Judge longer-run results by finalized recording gaps, not
 this marker or successful API calls alone. Never publish private camera logs.
+
+## Completed validation receipt
+
+- Source commit: `0ea818731d083a5757f9661c31be67242b5727e9`.
+- Windows: 50 shuffled repetitions passed for internal/exec, internal/streams,
+  pkg/nest, pkg/webrtc, pkg/core, pkg/tapo, pkg/tcp, internal/api and pkg/creds.
+- Linux: the same nine packages passed with `-race -count=10`.
+- New progressing/stalled/unavailable publication tests passed Linux
+  `-race -count=100`, including concurrent duplicate notifications.
+- `go vet ./internal/exec ./internal/streams` passed on Windows and Linux.
+- Linux amd64 build passed (`CGO_ENABLED=0`, `-trimpath`), and `-version` ran
+  successfully inside the isolated container. No Windows execution of the binary.
+- Binary SHA-256:
+  `cb35bf81d4c7bba17aaa414e3634ccd888b71ba69c6ecf71c0f5b74e03c7746e`.
+- Linux checks used no external network, read-only source/module mounts, one CPU
+  and a 2 GB memory limit. They did not connect to real cameras or alter Frigate.
+- The full repository suite was not rerun or declared green; unrelated baseline
+  failures documented for v65 remain outside this patch's scope.
+
+The tests establish the bounded decision change, not real-world restoration of
+recordings. Production has not been restarted or upgraded to this candidate.
