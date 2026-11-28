@@ -763,7 +763,10 @@ func localNestPublishRecoveryWait(name string) (time.Duration, int) {
 func markLocalNestPublished(name string, reason string) {
 	now := time.Now()
 	status := streams.SourceSchemeStatusForStream(name, "nest")
+	markLocalNestPublishedStatus(name, reason, status, now)
+}
 
+func markLocalNestPublishedStatus(name string, reason string, status streams.SourceSchemeStatus, now time.Time) {
 	localNestRecovery.Lock()
 	st, ok := localNestRecovery.state[name]
 	if !ok {
@@ -773,6 +776,22 @@ func markLocalNestPublished(name string, reason string) {
 
 	mediaReady := localNestMediaReadyForRecovery(status, st.packets)
 	if st.publishID != 0 && now.Before(st.probeUntil) {
+		// A reconnect is not proof of raw-media failure. Keep the original
+		// observation deadline so repeated clients cannot postpone its decision.
+		if mediaReady {
+			localNestRecovery.Unlock()
+			logLocalNestRecovery(name, "progressing_republish", func(suppressed int) {
+				log.Info().
+					Str("derived_input", name).
+					Int("packet_delta", status.Packets-st.packets).
+					Int("failures", st.failures).
+					Int("probe_failures", st.probeFailures).
+					Int("suppressed", suppressed).
+					Stringer("probe_remaining", st.probeUntil.Sub(now).Round(time.Millisecond)).
+					Msg("[exec] preserve progressing local nest publish probe")
+			})
+			return
+		}
 		st.failures += localNestProbeFailureWeight
 		st.probeFailures++
 		st.lastFailure = now
