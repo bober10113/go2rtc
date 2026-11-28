@@ -1,6 +1,8 @@
 # v66 candidate: preserve a progressing raw-source probe
 
-Prepared November 28, 2026. Not deployed. Production remains v65.
+Prepared November 28, 2026. Deployed with explicit approval at 16:17:31 EST
+on the same date. Initial recording/playback verification passed. Candidate-stage
+notes below are historical; long-term stability remains unproven.
 
 ## Reproduced defect
 
@@ -69,5 +71,24 @@ this marker or successful API calls alone. Never publish private camera logs.
 - The full repository suite was not rerun or declared green; unrelated baseline
   failures documented for v65 remain outside this patch's scope.
 
-The tests establish the bounded decision change, not real-world restoration of
-recordings. Production has not been restarted or upgraded to this candidate.
+The tests establish the bounded decision change, not a guarantee about real-world
+restoration of recordings. See the deployment receipt below.
+
+## Deployment receipt - November 28, 2026
+
+- Installed the exact source-commit `0ea8187` binary/checksum above, after backing
+  up the old binary, configuration, Compose and trusted command allowlist.
+- One Frigate restart completed at 16:17:31 EST. Frigate image 0.18.3-security1,
+  persistent configuration, allowlist and Docker host settings were unchanged.
+- One running go2rtc process matched the published binary checksum.
+- All eight cameras produced new finalized recordings, and all eight recording
+  HLS playlists and segments loaded. One Nest and one non-Nest sample decoded.
+- Planned restart gaps: approximately 35-41s non-Nest and 54-55s Nest. Frigate
+  ran its startup database vacuum before camera processes started. Early API
+  checks briefly returned HTTP 500 while the authentication/API backend was not
+  yet listening; the API subsequently started and the verification passed.
+- Checked startup FFmpeg crash, missing-frame, invalid-data, restricted-source
+  and nginx uninitialized-variable counts were zero. Authentication remained
+  enforced. The progressing-duplicate recovery case has not yet been exercised
+  by a live outage; do not claim the long-gap problem is resolved.
+- Published release: https://github.com/bober10113/go2rtc/releases/tag/b101-v66
