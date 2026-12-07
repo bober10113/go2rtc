@@ -17,7 +17,7 @@ import (
 // TestKeyframeRequest - the browser asks for a keyframe with PLI and FIR, the
 // request goes to the source of that track only
 func TestKeyframeRequest(t *testing.T) {
-	api, err := NewAPI()
+	api, err := NewServerAPI("", "", &Filters{Loopback: true, Networks: []string{"udp4"}})
 	require.Nil(t, err)
 
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
@@ -27,7 +27,10 @@ func TestKeyframeRequest(t *testing.T) {
 	conn.Mode = core.ModePassiveConsumer
 	defer conn.Close()
 
-	browser, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	settings := webrtc.SettingEngine{}
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	browser, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(webrtc.Configuration{})
 	require.Nil(t, err)
 	defer browser.Close()
 

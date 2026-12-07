@@ -1064,6 +1064,11 @@ func (p *Producer) localNestH264HandoffReceiver(track *core.Receiver, codec *cor
 	}
 
 	handoff := core.NewReceiver(track.Media, track.Codec)
+	if inputName, ok := p.localNestDerivedInput(); ok {
+		// FFmpeg breaks the media graph. Forward feedback to this camera's
+		// current raw receiver, including after a Nest session replacement.
+		handoff.OnKeyframe(func() { requestSourceVideoKeyframe(inputName, "nest") })
+	}
 	next := handoff.Input
 	sps, pps := localNestH264ParameterSets(codec)
 	var keyframe, open bool
@@ -1603,6 +1608,33 @@ func (p *Producer) hold(reason string, duration time.Duration) bool {
 		Stringer("hold", duration.Round(time.Millisecond)).
 		Msg("[streams] hold producer during local nest handoff")
 	return true
+}
+
+func requestSourceVideoKeyframe(name, scheme string) {
+	stream := Get(name)
+	if stream == nil {
+		return
+	}
+	stream.mu.Lock()
+	producers := append([]*Producer(nil), stream.producers...)
+	stream.mu.Unlock()
+	for _, producer := range producers {
+		producer.mu.Lock()
+		var receivers []*core.Receiver
+		if strings.HasPrefix(producer.url, scheme+":") && producer.conn != nil {
+			receivers = producer.receivers
+			if stats, ok := producer.conn.(sourceReceiverStats); ok {
+				receivers = stats.SourceReceivers()
+			}
+			receivers = append([]*core.Receiver(nil), receivers...)
+		}
+		producer.mu.Unlock()
+		for _, receiver := range receivers {
+			if receiver != nil && receiver.Codec != nil && receiver.Codec.IsVideo() {
+				receiver.RequestKeyframe()
+			}
+		}
+	}
 }
 
 func SourceSchemeStatusForStream(name, scheme string) SourceSchemeStatus {
