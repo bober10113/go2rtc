@@ -45,6 +45,13 @@ func (r *Receiver) WriteRTP(packet *rtp.Packet) {
 	r.Input(packet)
 }
 
+// Counters returns one synchronized media-progress snapshot.
+func (r *Receiver) Counters() (packets, bytes int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Packets, r.Bytes
+}
+
 // Deprecated: should be removed
 func (r *Receiver) Senders() []*Sender {
 	if len(r.children()) > 0 {

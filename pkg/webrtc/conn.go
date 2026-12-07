@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
@@ -20,8 +21,9 @@ type Conn struct {
 
 	pc *webrtc.PeerConnection
 
-	offer  string
-	closed core.Waiter
+	offer    string
+	closed   core.Waiter
+	rtcpOnce sync.Once
 }
 
 func NewConn(pc *webrtc.PeerConnection) *Conn {
@@ -88,7 +90,14 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 		}
 
 		if shouldRequestKeyframes(c, remote) {
-			go requestKeyframes(pc, remote, c.FormatName == "nest/webrtc")
+			requests := make(chan struct{}, 1)
+			track.OnKeyframe(func() {
+				select {
+				case requests <- struct{}{}:
+				default:
+				}
+			})
+			go requestKeyframes(pc, remote, c.FormatName == "nest/webrtc", requests)
 		}
 
 		for {
@@ -127,6 +136,12 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			c.rtcpOnce.Do(func() {
+				for _, sender := range pc.GetSenders() {
+					track, _ := sender.Track().(*Track)
+					go readRTCP(sender.Read, track)
+				}
+			})
 			for _, sender := range c.Senders {
 				sender.Start()
 			}
@@ -140,7 +155,7 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 	return c
 }
 
-func requestKeyframes(pc *webrtc.PeerConnection, remote *webrtc.TrackRemote, burst bool) {
+func requestKeyframes(pc *webrtc.PeerConnection, remote *webrtc.TrackRemote, burst bool, requests <-chan struct{}) {
 	pkts := []rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}}
 
 	if burst {
@@ -154,12 +169,20 @@ func requestKeyframes(pc *webrtc.PeerConnection, remote *webrtc.TrackRemote, bur
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var lastRequest time.Time
 
 	for {
+		select {
+		case <-ticker.C:
+		case <-requests:
+			if time.Since(lastRequest) < 500*time.Millisecond {
+				continue
+			}
+		}
 		if err := pc.WriteRTCP(pkts); err != nil {
 			return
 		}
-		<-ticker.C
+		lastRequest = time.Now()
 	}
 }
 

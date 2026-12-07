@@ -465,8 +465,9 @@ func (p *Producer) sourceSchemeStatus(scheme string) SourceSchemeStatus {
 			continue
 		}
 		status.Receivers++
-		status.Packets += receiver.Packets
-		status.Bytes += receiver.Bytes
+		packets, bytes := receiver.Counters()
+		status.Packets += packets
+		status.Bytes += bytes
 	}
 
 	return status
@@ -1020,8 +1021,9 @@ func (p *Producer) videoMediaStatus() videoMediaStatus {
 		if receiver == nil || receiver.Codec == nil || core.GetKind(receiver.Codec.Name) != core.KindVideo {
 			continue
 		}
-		status.Packets += receiver.Packets
-		status.Bytes += receiver.Bytes
+		packets, bytes := receiver.Counters()
+		status.Packets += packets
+		status.Bytes += bytes
 		if receiver.Codec.Name == core.CodecH264 {
 			status.H264Required = true
 		}

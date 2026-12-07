@@ -10,35 +10,46 @@ import (
 )
 
 func TestTimeout(t *testing.T) {
-	Timeout = time.Millisecond
+	setTimeout(t, time.Millisecond)
 
 	ln, err := net.Listen("tcp", "localhost:0")
 	require.Nil(t, err)
+	defer ln.Close()
 
 	client := NewClient("rtsp://" + ln.Addr().String() + "/stream")
 	client.Backchannel = true
 
 	err = client.Dial()
 	require.Nil(t, err)
+	defer client.Close()
+	peer, err := ln.Accept()
+	require.NoError(t, err)
+	defer peer.Close()
 
 	err = client.Describe()
 	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 }
 
 func TestMissedControl(t *testing.T) {
-	Timeout = time.Millisecond
+	setTimeout(t, 5*time.Second)
 
 	ln, err := net.Listen("tcp", "localhost:0")
 	require.Nil(t, err)
+	defer ln.Close()
 
 	go func() {
 		conn, err := ln.Accept()
-		require.Nil(t, err)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
 
 		b := make([]byte, 8192)
 		for {
 			n, err := conn.Read(b)
-			require.Nil(t, err)
+			if err != nil || n < 4 {
+				return
+			}
 
 			req := string(b[:n])
 
@@ -72,6 +83,7 @@ Cseq: 3
 Session: 1
 
 `))
+				return
 
 			default:
 				t.Fail()
@@ -84,6 +96,7 @@ Session: 1
 
 	err = client.Dial()
 	require.Nil(t, err)
+	defer client.Close()
 
 	err = client.Describe()
 	require.Nil(t, err)

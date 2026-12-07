@@ -98,6 +98,14 @@ func (s *Stream) AddConsumer(cons core.Consumer) (err error) {
 						log.Info().Err(err).Msg("[streams] can't add track")
 						continue
 					}
+					if consMedia.Kind == core.KindVideo {
+						prod.mu.Lock()
+						running := prod.state == stateStart
+						prod.mu.Unlock()
+						if running {
+							track.RequestKeyframe()
+						}
+					}
 					if localNestH264Handoff {
 						if err = prod.waitLocalNestH264HandoffReady(localNestInputName, localNestH264Ready); err != nil {
 							track.Close()

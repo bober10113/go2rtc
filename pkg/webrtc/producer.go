@@ -61,7 +61,7 @@ func (c *Conn) getReceiverTrack(media *core.Media, codec *core.Codec) *core.Rece
 		// H264 media through a new codec pointer. Prefer the receiver that is
 		// already getting packets so RTSP/ffmpeg consumers don't stay attached
 		// to a stale, headerless receiver.
-		if track.Packets > 0 {
+		if packets, _ := track.Counters(); packets > 0 {
 			return track
 		}
 

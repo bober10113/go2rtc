@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -37,23 +36,7 @@ func Init() {
 
 	allowPaths = cfg.Mod.AllowPaths
 
-	rtsp.HandleFunc(func(conn *pkg.Conn) bool {
-		waitersMu.Lock()
-		waiter := waiters[conn.URL.Path]
-		waitersMu.Unlock()
-
-		if waiter == nil {
-			return false
-		}
-
-		// unblocking write to channel
-		select {
-		case waiter <- conn:
-			return true
-		default:
-			return false
-		}
-	})
+	rtsp.HandleFunc(offerRTSP)
 
 	streams.HandleFunc("exec", execHandle)
 	streams.MarkInsecure("exec")
@@ -143,7 +126,7 @@ func execHandle(rawURL string) (prod core.Producer, err error) {
 		}
 
 		sum := md5.Sum([]byte(rawURL))
-		path = "/" + hex.EncodeToString(sum[:])
+		path = fmt.Sprintf("/%s-%d", hex.EncodeToString(sum[:]), core.NewID())
 		rawURL = rawURL[:i] + "rtsp://127.0.0.1:" + rtsp.Port + path + rawURL[i+8:]
 	}
 
@@ -184,7 +167,9 @@ func execHandle(rawURL string) (prod core.Producer, err error) {
 	if path == "" {
 		prod, err = handlePipe(rawURL, cmd)
 	} else {
-		prod, err = handleRTSP(rawURL, cmd, path, timeout)
+		managed := newRTSPCommand(cmd.Args, query)
+		_ = cmd.Close() // release the unused legacy command context
+		prod, err = handleRTSP(rawURL, managed, path, timeout)
 	}
 
 	if err != nil {
@@ -233,7 +218,7 @@ func handlePipe(source string, cmd *shell.Command) (core.Producer, error) {
 	return prod, nil
 }
 
-func handleRTSP(source string, cmd *shell.Command, path string, timeout time.Duration) (core.Producer, error) {
+func handleRTSP(source string, cmd *rtspCommand, path string, timeout time.Duration) (core.Producer, error) {
 	var localNestName string
 	if name, ok := localNestInputName(cmd.Args); ok {
 		localNestName = name
@@ -249,21 +234,13 @@ func handleRTSP(source string, cmd *shell.Command, path string, timeout time.Dur
 		}
 	}
 
-	if log.Trace().Enabled() {
-		cmd.Stdout = os.Stdout
-	}
-
 	waiter := make(chan *pkg.Conn, 1)
 
 	waitersMu.Lock()
 	waiters[path] = waiter
 	waitersMu.Unlock()
 
-	defer func() {
-		waitersMu.Lock()
-		delete(waiters, path)
-		waitersMu.Unlock()
-	}()
+	defer removeWaiter(path, waiter)
 
 	log.Debug().Strs("args", cmd.Args).Msg("[exec] run rtsp")
 
@@ -273,6 +250,12 @@ func handleRTSP(source string, cmd *shell.Command, path string, timeout time.Dur
 		log.Error().Err(err).Str("source", safeExecLogSource(source)).Msg("[exec]")
 		return nil, err
 	}
+	owned := true
+	defer func() {
+		if owned {
+			_ = cmd.Close()
+		}
+	}()
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -291,7 +274,7 @@ func handleRTSP(source string, cmd *shell.Command, path string, timeout time.Dur
 		if resetLocalNestInput(cmd.Args, "exec exited before publishing") {
 			return nil, errLocalNestUpstreamReset
 		}
-		return nil, fmt.Errorf("exec/rtsp\n%s", cmd.Stderr)
+		return nil, fmt.Errorf("exec/rtsp: %v\n%s", cmd.process.Wait(), cmd.process.Stderr())
 	case prod := <-waiter:
 		// app started successfully
 		if localNestName != "" {
@@ -309,6 +292,7 @@ func handleRTSP(source string, cmd *shell.Command, path string, timeout time.Dur
 		log.Debug().Stringer("launch", time.Since(ts)).Msg("[exec] run rtsp")
 		setRemoteInfo(prod, source, cmd.Args)
 		prod.OnClose = cmd.Close
+		owned = false
 		return prod, nil
 	}
 }
@@ -561,7 +545,7 @@ func markLocalNestPublishTimeout(name string, status streams.SourceSchemeStatus)
 	return reset, attempts
 }
 
-func waitLocalNestMediaReady(name string, cmd *shell.Command) error {
+func waitLocalNestMediaReady(name string, cmd interface{ Done() <-chan struct{} }) error {
 	start := streams.SourceSchemeStatusForStream(name, "nest")
 	if !start.Handled {
 		return nil
