@@ -1,6 +1,8 @@
 # v67 Candidate: Upstream Hardening And Nest Integration
 
-December 7, 2026. **Offline candidate only. Production remains v66.**
+Prepared December 7, 2026. **Deployed with user authorization December 8, 2026.**
+Runtime source is `2faca12b`; see `B101_V67_DEPLOYMENT.md` for acceptance and
+limitations. The original candidate directory name is retained for provenance.
 Branch: `codex/b101-v67-upstream-hardening`.
 Baseline: `c395a4db`, including deployed v66 source `0ea81873`.
 Upstream review point: `cfe2674b`; official release reviewed: 1.10.0.
