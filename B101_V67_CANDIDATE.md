@@ -113,4 +113,12 @@ compile on Windows with vet disabled. Fresh Linux results are recorded separatel
 This does not configure or enable HomeKit, change media/recovery code, or alter
 production. No HomeKit integration is needed by the current Nest/Frigate chain.
 
+The broader test run also exposed upstream-maintained assertion fixes for AAC
+channel types (cb6dfe5a), TLV list separators (c07de1c5), x265 arguments
+(0e6296af), and Windows-only device cases/global FFmpeg version cleanup
+(22efeba5). These are now included, with twenty shuffled Windows repetitions
+passing across all five affected packages. The multicast discovery integration
+test now explicitly skips when no active multicast interface exists; this is
+required in network-disabled validation and does not assert discovery works.
+
 Upstream sources: https://github.com/AlexxIT/go2rtc
