@@ -100,4 +100,17 @@ v66 again, keep Frigate/config stable, test the candidate with the trusted exec
 allowlist, and validate actual recording gaps, audio and recovery behavior.
 Do not simultaneously change Wi-Fi, transport, Frigate or detection FPS.
 
+## HomeKit Test Maintenance Follow-Up
+
+The obsolete HomeKit test references were not a reason to leave the test suite
+broken. Upstream already fixed both in cab565ab and 96dd500c; those test-only
+commits are now included in this candidate. They use NewConn and
+SetupEndpointsRequest and verify decoded TLV structures when legitimate list
+separator differences prevent byte-identical round trips. Twenty shuffled
+Windows runs of both packages passed; the entire repository's test sources now
+compile on Windows with vet disabled. Fresh Linux results are recorded separately.
+
+This does not configure or enable HomeKit, change media/recovery code, or alter
+production. No HomeKit integration is needed by the current Nest/Frigate chain.
+
 Upstream sources: https://github.com/AlexxIT/go2rtc
