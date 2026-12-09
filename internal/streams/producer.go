@@ -1162,29 +1162,16 @@ func (p *Producer) waitLocalNestH264HandoffReady(inputName string, ready <-chan 
 	case <-ready:
 		return nil
 	case <-timer.C:
-		status := p.videoMediaStatus()
-		p.mu.Lock()
-		wait := p.markExecNestBackoffLocked()
-		failures := p.execNestFailures
-		p.mu.Unlock()
-
-		handled, changed, inactive := ResetIfSourceSchemeDetailed(inputName, "nest", "derived h264 handoff timeout")
-		log.Warn().
-			Str("url", safeProducerURL(p.url)).
-			Str("derived_input", inputName).
-			Int("video_medias", status.Medias).
-			Int("packets", status.Packets).
-			Int("bytes", status.Bytes).
-			Bool("h264_required", status.H264Required).
-			Bool("h264_ready", status.H264Ready).
-			Stringer("timeout", execNestDerivedHandoffTimeout).
-			Stringer("backoff", wait.Round(time.Millisecond)).
-			Int("failures", failures).
-			Bool("raw_handled", handled).
-			Bool("raw_changed", changed).
-			Bool("raw_inactive", inactive).
-			Msg("[streams] local nest h264 handoff timeout")
-		return errors.New(execNestResetError)
+		// This gate observes one join, not the health of the shared source.
+		// Leave camera-wide backoff and resets to the producer recovery path.
+		p.logExecNestRecovery(inputName, "handoff_timeout", func(suppressed int) {
+			log.Warn().
+				Str("derived_input", inputName).
+				Stringer("timeout", execNestDerivedHandoffTimeout).
+				Int("suppressed", suppressed).
+				Msg("[streams] local nest h264 handoff timeout; rejecting viewer")
+		})
+		return errors.New("streams: timed out waiting for viewer H264 keyframe")
 	}
 }
 
