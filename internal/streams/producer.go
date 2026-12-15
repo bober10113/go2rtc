@@ -50,6 +50,7 @@ type Producer struct {
 	localNestRecoveries int
 	localNestDialing    bool
 	reconnectDialing    bool
+	reconnectOwner      int
 
 	localNestH264SPS         atomic.Bool
 	localNestH264PPS         atomic.Bool
@@ -1722,6 +1723,7 @@ func (p *Producer) watchLocalNestDerivedStale(workerID int, inputName string) {
 		lastPackets   int
 		lastBytes     int
 		stagnantSince time.Time
+		progressSince time.Time
 	)
 
 	for range ticker.C {
@@ -1734,11 +1736,13 @@ func (p *Producer) watchLocalNestDerivedStale(workerID int, inputName string) {
 		}
 		if !hasReaders {
 			stagnantSince = time.Time{}
+			progressSince = time.Time{}
 			continue
 		}
 
 		status := p.videoMediaStatus()
 		if !status.Ready() {
+			progressSince = time.Time{}
 			if stagnantSince.IsZero() {
 				stagnantSince = time.Now()
 				continue
@@ -1754,6 +1758,11 @@ func (p *Producer) watchLocalNestDerivedStale(workerID int, inputName string) {
 			lastPackets = status.Packets
 			lastBytes = status.Bytes
 			stagnantSince = time.Time{}
+			if progressSince.IsZero() {
+				progressSince = time.Now()
+			} else if time.Since(progressSince) >= execNestDerivedWarmupStable {
+				p.clearVerifiedReconnectBackoff(workerID, inputName)
+			}
 			continue
 		}
 
@@ -1764,6 +1773,7 @@ func (p *Producer) watchLocalNestDerivedStale(workerID int, inputName string) {
 		}
 
 		if stagnantSince.IsZero() {
+			progressSince = time.Time{}
 			stagnantSince = time.Now()
 			continue
 		}
@@ -1774,6 +1784,18 @@ func (p *Producer) watchLocalNestDerivedStale(workerID int, inputName string) {
 		p.stopLocalNestDerivedStale(workerID, inputName, status, time.Since(stagnantSince))
 		return
 	}
+}
+
+func (p *Producer) clearVerifiedReconnectBackoff(workerID int, inputName string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.workerID != workerID || p.state != stateStart || p.execNestFailures == 0 {
+		return
+	}
+	clearExecNestDerivedFailures(inputName)
+	p.clearExecNestBackoffLocked()
+	p.setExecNestRecoveryUntilLocked(time.Time{})
+	log.Info().Str("derived_input", inputName).Msg("[streams] clear reconnect history after sustained ready media")
 }
 
 func (p *Producer) stopLocalNestDerivedStale(workerID int, inputName string, status videoMediaStatus, stagnantFor time.Duration) {
@@ -1806,7 +1828,7 @@ func (p *Producer) stopLocalNestDerivedStale(workerID int, inputName string, sta
 func (p *Producer) reconnect(workerID, retry int) {
 	p.mu.Lock()
 
-	if p.workerID != workerID || p.reconnectDialing {
+	if p.workerID != workerID || (p.reconnectDialing && p.reconnectOwner == workerID) {
 		p.mu.Unlock()
 		log.Trace().Msgf("[streams] stop reconnect url=%s", safeProducerURL(p.url))
 		return
@@ -1814,12 +1836,15 @@ func (p *Producer) reconnect(workerID, retry int) {
 
 	p.state = stateReconnect
 	p.reconnectDialing = true
+	p.reconnectOwner = workerID
 	source := p.url
 	p.mu.Unlock()
 	log.Debug().Msgf("[streams] retry=%d to url=%s", retry, safeProducerURL(source))
 	conn, err := GetProducer(source)
 	p.mu.Lock()
-	p.reconnectDialing = false
+	if p.reconnectOwner == workerID {
+		p.reconnectDialing = false
+	}
 	if p.workerID != workerID {
 		p.mu.Unlock()
 		if conn != nil {

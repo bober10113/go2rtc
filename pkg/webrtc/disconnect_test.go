@@ -20,31 +20,46 @@ func TestDisconnectGrace(t *testing.T) {
 			}
 			c := NewConn(pc)
 			defer c.Close()
+			apply := func(state webrtc.PeerConnectionState) {
+				c.handleDisconnectState(state, func() webrtc.PeerConnectionState { return state })
+			}
 			c.DisconnectGrace = 150 * time.Millisecond
 			if scenario == "default" {
 				c.DisconnectGrace = 0
 			}
-			c.handleDisconnectState(webrtc.PeerConnectionStateDisconnected)
+			apply(webrtc.PeerConnectionStateDisconnected)
 			switch scenario {
 			case "recover":
-				c.handleDisconnectState(webrtc.PeerConnectionStateConnected)
+				apply(webrtc.PeerConnectionStateConnected)
 				time.Sleep(210 * time.Millisecond)
 				if pc.ConnectionState() == webrtc.PeerConnectionStateClosed {
 					t.Fatal("transient loss destroyed session")
 				}
 				return
 			case "failed":
-				c.handleDisconnectState(webrtc.PeerConnectionStateFailed)
+				apply(webrtc.PeerConnectionStateFailed)
 			case "stop":
 				_ = c.Stop()
 			case "repeated":
 				time.Sleep(100 * time.Millisecond)
-				c.handleDisconnectState(webrtc.PeerConnectionStateDisconnected)
+				apply(webrtc.PeerConnectionStateDisconnected)
 			}
 			time.Sleep(210 * time.Millisecond)
 			if pc.ConnectionState() != webrtc.PeerConnectionStateClosed {
 				t.Fatal("disconnect/stop was not bounded")
 			}
 		})
+	}
+}
+
+func TestStaleDisconnectCallbackIgnored(t *testing.T) {
+	c := &Conn{DisconnectGrace: time.Second}
+	c.handleDisconnectState(webrtc.PeerConnectionStateDisconnected, func() webrtc.PeerConnectionState { return webrtc.PeerConnectionStateConnected })
+	if c.disconnectTimer != nil {
+		t.Fatal("stale disconnect armed timer on healthy session")
+	}
+	c.handleDisconnectState(webrtc.PeerConnectionStateConnected, func() webrtc.PeerConnectionState { return webrtc.PeerConnectionStateDisconnected })
+	if c.disconnectGeneration != 0 {
+		t.Fatal("stale connected callback changed current recovery")
 	}
 }

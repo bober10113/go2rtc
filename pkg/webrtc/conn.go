@@ -140,7 +140,7 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		c.Fire(state)
 
-		c.handleDisconnectState(state)
+		c.handleDisconnectState(state, pc.ConnectionState)
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			c.rtcpOnce.Do(func() {
@@ -158,9 +158,10 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 	return c
 }
 
-func (c *Conn) handleDisconnectState(state webrtc.PeerConnectionState) {
+func (c *Conn) handleDisconnectState(state webrtc.PeerConnectionState, current func() webrtc.PeerConnectionState) {
 	c.disconnectMu.Lock()
-	if c.stopped {
+	// Pion dispatches state callbacks asynchronously; ignore stale callbacks.
+	if c.stopped || current() != state {
 		c.disconnectMu.Unlock()
 		return
 	}
@@ -182,7 +183,7 @@ func (c *Conn) handleDisconnectState(state webrtc.PeerConnectionState) {
 		} else {
 			c.disconnectTimer = time.AfterFunc(c.DisconnectGrace, func() {
 				c.disconnectMu.Lock()
-				if c.stopped || c.disconnectGeneration != generation {
+				if c.stopped || c.disconnectGeneration != generation || current() != webrtc.PeerConnectionStateDisconnected {
 					c.disconnectMu.Unlock()
 					return
 				}

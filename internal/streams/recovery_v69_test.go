@@ -93,6 +93,53 @@ func TestV69ReconnectSingleOwnerAndExistingConsumer(t *testing.T) {
 	p.stop()
 }
 
+func TestV69CancelledDialDoesNotBlockNewGeneration(t *testing.T) {
+	old, late, current := newV69Producer(), newV69Producer(), newV69Producer()
+	p := &Producer{url: "v69generation:camera", conn: old, state: stateStart, workerID: 1}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	HandleFunc("v69generation", func(string) (core.Producer, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return late, nil
+		}
+		return current, nil
+	})
+	defer delete(handlers, "v69generation")
+	go func() { p.reconnect(1, 0); close(done) }()
+	<-entered
+	p.stop()
+	// Model a newly requested producer whose Start needs its own reconnect.
+	p.mu.Lock()
+	p.state = stateStart
+	p.conn = newV69Producer()
+	generation := p.workerID
+	p.mu.Unlock()
+	p.reconnect(generation, 0)
+	close(release)
+	<-done
+	p.mu.Lock()
+	installed := p.conn
+	p.mu.Unlock()
+	if installed != current || late.stops.Load() != 1 {
+		t.Fatal("cancelled dial blocked/replaced the current generation")
+	}
+	p.stop()
+}
+
+func TestV69VerifiedReconnectClearsOnlyCurrentGeneration(t *testing.T) {
+	p := &Producer{state: stateStart, workerID: 5, execNestFailures: 8, execNestLastFail: time.Now()}
+	p.clearVerifiedReconnectBackoff(4, "synthetic_verified_reconnect")
+	if p.execNestFailures != 8 {
+		t.Fatal("old watchdog cleared current failures")
+	}
+	p.clearVerifiedReconnectBackoff(5, "synthetic_verified_reconnect")
+	if p.execNestFailures != 0 {
+		t.Fatal("verified current media retained old failures")
+	}
+}
+
 type v69Immediate struct{ *v69Producer }
 
 func (p *v69Immediate) Start() error { return errors.New("synthetic start failure") }
