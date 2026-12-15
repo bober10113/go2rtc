@@ -121,6 +121,9 @@ func rtcConn(nestAPI *API, rawURL, projectID, deviceID string) (*WebRTCClient, e
 		}
 
 		conn := webrtc.NewConn(pc)
+		// Keep a short loss from tearing down a Google-accepted session, but
+		// expire before Frigate's 20-second no-frame watchdog.
+		conn.DisconnectGrace = 8 * time.Second
 		conn.FormatName = "nest/webrtc"
 		conn.Mode = core.ModeActiveProducer
 		conn.Protocol = "http"

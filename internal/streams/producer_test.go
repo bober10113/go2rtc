@@ -73,16 +73,12 @@ func TestExecNestShouldResetRawAfterDerivedSettleFailure(t *testing.T) {
 }
 
 func TestExecNestShouldClearBackoffAfterDerivedWarmup(t *testing.T) {
-	if !execNestShouldClearBackoffAfterDerivedWarmup(0) {
-		t.Fatalf("clean warmup should clear backoff")
-	}
-
-	if !execNestShouldClearBackoffAfterDerivedWarmup(1) {
-		t.Fatalf("verified warmup should clear stale backoff history")
-	}
-
-	if !execNestShouldClearBackoffAfterDerivedWarmup(11) {
-		t.Fatalf("verified warmup should clear maxed stale backoff history")
+	for _, failures := range []int{0, 1, 11} {
+		prod := &Producer{execNestFailures: failures, execNestLastFail: time.Now(), recoveringUntil: time.Now().Add(time.Minute)}
+		prod.markLocalNestDerivedReady("synthetic_verified_media", "test verified warmup")
+		if prod.execNestFailures != 0 || !prod.recoveringUntil.IsZero() {
+			t.Fatal("verified media did not clear backoff")
+		}
 	}
 }
 

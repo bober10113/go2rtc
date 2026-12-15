@@ -22,6 +22,7 @@ const (
 	stateMedias
 	stateTracks
 	stateStart
+	stateReconnect
 	stateExternal
 	stateInternal
 )
@@ -48,6 +49,7 @@ type Producer struct {
 	idleRecoverUntil    time.Time
 	localNestRecoveries int
 	localNestDialing    bool
+	reconnectDialing    bool
 
 	localNestH264SPS         atomic.Bool
 	localNestH264PPS         atomic.Bool
@@ -56,6 +58,8 @@ type Producer struct {
 }
 
 const SourceTemplate = "{input}"
+
+var errReconnecting = errors.New("streams: producer reconnecting")
 
 const (
 	producerResetMinInterval = 20 * time.Second
@@ -178,6 +182,10 @@ func (p *Producer) Dial() error {
 
 	p.mu.Lock()
 
+	if p.state == stateReconnect {
+		p.mu.Unlock()
+		return errReconnecting
+	}
 	if p.state != stateNone {
 		p.mu.Unlock()
 		return nil
@@ -221,6 +229,17 @@ func (p *Producer) dialLocalNestDerived(inputName string) error {
 	for {
 		p.mu.Lock()
 
+		if p.state == stateReconnect {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				p.mu.Unlock()
+				return errReconnecting
+			}
+			change, _ := subscribeExecNestDerivedRecovery(inputName)
+			p.mu.Unlock()
+			waitExecNestDerivedRecoveryChange(inputName, change, remaining)
+			continue
+		}
 		if p.state != stateNone {
 			p.mu.Unlock()
 			return nil
@@ -357,7 +376,7 @@ func (p *Producer) GetMedias() []*core.Media {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.conn == nil {
+	if p.conn == nil || p.state == stateReconnect {
 		return nil
 	}
 
@@ -368,6 +387,9 @@ func (p *Producer) GetTrack(media *core.Media, codec *core.Codec) (*core.Receive
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.state == stateReconnect {
+		return nil, errReconnecting
+	}
 	p.idleRecoverUntil = time.Time{}
 
 	if p.state == stateNone {
@@ -402,6 +424,9 @@ func (p *Producer) AddTrack(media *core.Media, codec *core.Codec, track *core.Re
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.state == stateReconnect {
+		return errReconnecting
+	}
 	p.idleRecoverUntil = time.Time{}
 
 	if p.state == stateNone {
@@ -1403,10 +1428,6 @@ func clearExecNestDerivedFailures(inputName string) {
 	// Retain the reset reservation so a brief recovery cannot cause reset churn.
 }
 
-func execNestShouldClearBackoffAfterDerivedWarmup(failures int) bool {
-	return true
-}
-
 func sourceSchemeHasMedia(status SourceSchemeStatus) bool {
 	return status.Handled && status.Medias > 0 && status.Receivers > 0 && status.Packets > 0 && status.Bytes > 0
 }
@@ -1674,18 +1695,22 @@ func (p *Producer) start() {
 }
 
 func (p *Producer) worker(conn core.Producer, workerID int) {
-	if err := conn.Start(); err != nil {
-		p.mu.Lock()
-		closed := p.workerID != workerID
+	started := time.Now()
+	err := conn.Start()
+	p.mu.Lock()
+	if p.workerID != workerID {
 		p.mu.Unlock()
-
-		if closed {
-			return
-		}
-
+		return
+	}
+	p.state = stateReconnect
+	p.mu.Unlock()
+	if err != nil {
 		log.Warn().Err(err).Str("url", safeProducerURL(p.url)).Caller().Send()
 	}
-
+	// A source that fails immediately must not spin even when dialing succeeds.
+	if delay := time.Second - time.Since(started); delay > 0 {
+		time.Sleep(delay)
+	}
 	p.reconnect(workerID, 0)
 }
 
@@ -1780,16 +1805,29 @@ func (p *Producer) stopLocalNestDerivedStale(workerID int, inputName string, sta
 
 func (p *Producer) reconnect(workerID, retry int) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 
-	if p.workerID != workerID {
+	if p.workerID != workerID || p.reconnectDialing {
+		p.mu.Unlock()
 		log.Trace().Msgf("[streams] stop reconnect url=%s", safeProducerURL(p.url))
 		return
 	}
 
-	log.Debug().Msgf("[streams] retry=%d to url=%s", retry, safeProducerURL(p.url))
-
-	conn, err := GetProducer(p.url)
+	p.state = stateReconnect
+	p.reconnectDialing = true
+	source := p.url
+	p.mu.Unlock()
+	log.Debug().Msgf("[streams] retry=%d to url=%s", retry, safeProducerURL(source))
+	conn, err := GetProducer(source)
+	p.mu.Lock()
+	p.reconnectDialing = false
+	if p.workerID != workerID {
+		p.mu.Unlock()
+		if conn != nil {
+			_ = conn.Stop()
+		}
+		return
+	}
+	defer p.mu.Unlock()
 	if err != nil {
 		log.Debug().Msgf("[streams] producer=%s", err)
 
@@ -1842,26 +1880,29 @@ func (p *Producer) reconnect(workerID, retry int) {
 	}
 
 	// stop previous connection after moving tracks (fix ghost exec/ffmpeg)
-	_ = p.conn.Stop()
+	if p.conn != nil {
+		_ = p.conn.Stop()
+	}
 	// swap connections
 	p.conn = conn
+	p.state = stateStart
+	p.workerID++
+	nextWorkerID := p.workerID
+	if inputName, ok := p.localNestDerivedInput(); ok {
+		notifyExecNestDerivedRecovery(inputName)
+		go p.watchLocalNestDerivedStale(nextWorkerID, inputName)
+	}
 	failures := p.recentExecNestFailuresLocked(time.Now())
-	if !localNestDerived || execNestShouldClearBackoffAfterDerivedWarmup(failures) {
+	if !localNestDerived {
 		p.clearExecNestBackoffLocked()
-		if localNestDerived && failures > 0 {
-			log.Warn().
-				Str("url", safeProducerURL(p.url)).
-				Int("failures", failures).
-				Msg("[streams] clear stale local nest backoff after derived reconnect")
-		}
 	} else {
 		log.Warn().
 			Str("url", safeProducerURL(p.url)).
 			Int("failures", failures).
-			Msg("[streams] keep local nest backoff history after derived reconnect")
+			Msg("[streams] retain local nest backoff until verified derived media")
 	}
 
-	go p.worker(conn, workerID)
+	go p.worker(conn, nextWorkerID)
 }
 
 func (p *Producer) reconnectBackoff(retry int, err error) time.Duration {
@@ -2141,7 +2182,7 @@ func (p *Producer) stopLocked() {
 	case stateNone:
 		log.Trace().Msgf("[streams] skip stop none producer")
 		return
-	case stateStart:
+	case stateStart, stateReconnect:
 		p.workerID++
 	}
 

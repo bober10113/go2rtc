@@ -18,12 +18,18 @@ type Conn struct {
 	core.Listener
 
 	Mode core.Mode `json:"mode"`
+	// Opt-in grace for transient loss; terminal failures always close immediately.
+	DisconnectGrace time.Duration `json:"-"`
 
 	pc *webrtc.PeerConnection
 
-	offer    string
-	closed   core.Waiter
-	rtcpOnce sync.Once
+	offer                string
+	closed               core.Waiter
+	rtcpOnce             sync.Once
+	disconnectMu         sync.Mutex
+	disconnectTimer      *time.Timer
+	disconnectGeneration uint64
+	stopped              bool
 }
 
 func NewConn(pc *webrtc.PeerConnection) *Conn {
@@ -134,6 +140,7 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		c.Fire(state)
 
+		c.handleDisconnectState(state)
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			c.rtcpOnce.Do(func() {
@@ -145,22 +152,70 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 			for _, sender := range c.Senders {
 				sender.Start()
 			}
-		case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-			// disconnect event comes earlier, than failed
-			// but it comes only for success connections
-			_ = c.Close()
 		}
 	})
 
 	return c
 }
 
+func (c *Conn) handleDisconnectState(state webrtc.PeerConnectionState) {
+	c.disconnectMu.Lock()
+	if c.stopped {
+		c.disconnectMu.Unlock()
+		return
+	}
+	if state == webrtc.PeerConnectionStateDisconnected && c.disconnectTimer != nil {
+		c.disconnectMu.Unlock()
+		return
+	}
+	if c.disconnectTimer != nil {
+		c.disconnectTimer.Stop()
+		c.disconnectTimer = nil
+	}
+	c.disconnectGeneration++
+	generation := c.disconnectGeneration
+	closeNow := false
+	switch state {
+	case webrtc.PeerConnectionStateDisconnected:
+		if c.DisconnectGrace <= 0 {
+			closeNow = true
+		} else {
+			c.disconnectTimer = time.AfterFunc(c.DisconnectGrace, func() {
+				c.disconnectMu.Lock()
+				if c.stopped || c.disconnectGeneration != generation {
+					c.disconnectMu.Unlock()
+					return
+				}
+				c.stopped = true
+				c.disconnectMu.Unlock()
+				c.closed.Done(nil)
+				_ = c.pc.Close()
+			})
+		}
+	case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+		closeNow = true
+	}
+	c.disconnectMu.Unlock()
+	if closeNow {
+		_ = c.Close()
+	}
+}
+
 func requestKeyframes(pc *webrtc.PeerConnection, remote *webrtc.TrackRemote, burst bool, requests <-chan struct{}) {
-	pkts := []rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}}
+	var firSequence uint8
+	send := func() error {
+		pkts := []rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}}
+		if burst {
+			// Nest may ignore PLI. FIR explicitly asks the encoder for a new IDR.
+			firSequence++
+			pkts = append(pkts, &rtcp.FullIntraRequest{FIR: []rtcp.FIREntry{{SSRC: uint32(remote.SSRC()), SequenceNumber: firSequence}}})
+		}
+		return pc.WriteRTCP(pkts)
+	}
 
 	if burst {
 		for i := 0; i < 12; i++ {
-			if err := pc.WriteRTCP(pkts); err != nil {
+			if err := send(); err != nil {
 				return
 			}
 			time.Sleep(500 * time.Millisecond)
@@ -179,7 +234,7 @@ func requestKeyframes(pc *webrtc.PeerConnection, remote *webrtc.TrackRemote, bur
 				continue
 			}
 		}
-		if err := pc.WriteRTCP(pkts); err != nil {
+		if err := send(); err != nil {
 			return
 		}
 		lastRequest = time.Now()
@@ -201,6 +256,14 @@ func (c *Conn) MarshalJSON() ([]byte, error) {
 }
 
 func (c *Conn) Close() error {
+	c.disconnectMu.Lock()
+	c.stopped = true
+	c.disconnectGeneration++
+	if c.disconnectTimer != nil {
+		c.disconnectTimer.Stop()
+		c.disconnectTimer = nil
+	}
+	c.disconnectMu.Unlock()
 	c.closed.Done(nil)
 	return c.pc.Close()
 }
