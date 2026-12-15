@@ -183,7 +183,12 @@ func (c *Conn) handleDisconnectState(state webrtc.PeerConnectionState, current f
 		} else {
 			c.disconnectTimer = time.AfterFunc(c.DisconnectGrace, func() {
 				c.disconnectMu.Lock()
-				if c.stopped || c.disconnectGeneration != generation || current() != webrtc.PeerConnectionStateDisconnected {
+				if c.stopped || c.disconnectGeneration != generation {
+					c.disconnectMu.Unlock()
+					return
+				}
+				c.disconnectTimer = nil
+				if current() != webrtc.PeerConnectionStateDisconnected {
 					c.disconnectMu.Unlock()
 					return
 				}

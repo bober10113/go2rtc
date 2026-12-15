@@ -1,6 +1,7 @@
 package webrtc
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,5 +62,45 @@ func TestStaleDisconnectCallbackIgnored(t *testing.T) {
 	c.handleDisconnectState(webrtc.PeerConnectionStateConnected, func() webrtc.PeerConnectionState { return webrtc.PeerConnectionStateDisconnected })
 	if c.disconnectGeneration != 0 {
 		t.Fatal("stale connected callback changed current recovery")
+	}
+}
+
+func TestExpiredGraceAllowsNextDisconnect(t *testing.T) {
+	api, err := NewAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewConn(pc)
+	defer c.Close()
+	c.DisconnectGrace = 80 * time.Millisecond
+	var state atomic.Int32
+	current := func() webrtc.PeerConnectionState { return webrtc.PeerConnectionState(state.Load()) }
+	state.Store(int32(webrtc.PeerConnectionStateDisconnected))
+	c.handleDisconnectState(webrtc.PeerConnectionStateDisconnected, current)
+	// The timer sees recovery before the Connected callback is dispatched.
+	state.Store(int32(webrtc.PeerConnectionStateConnected))
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.disconnectMu.Lock()
+		expired := c.disconnectTimer == nil
+		c.disconnectMu.Unlock()
+		if expired {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired timer still owns next disconnect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	state.Store(int32(webrtc.PeerConnectionStateDisconnected))
+	c.handleDisconnectState(webrtc.PeerConnectionStateDisconnected, current)
+	c.handleDisconnectState(webrtc.PeerConnectionStateConnected, current) // stale callback
+	time.Sleep(150 * time.Millisecond)
+	if pc.ConnectionState() != webrtc.PeerConnectionStateClosed {
+		t.Fatal("second disconnect lost its bound")
 	}
 }
