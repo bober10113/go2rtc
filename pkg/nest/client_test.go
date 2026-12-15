@@ -11,7 +11,8 @@ import (
 
 func testRTCPeer(t *testing.T) (*webrtc.Conn, *pion.PeerConnection) {
 	t.Helper()
-	api, err := webrtc.NewAPI()
+	// Loopback candidates keep the signaling test valid in network-isolated CI.
+	api, err := webrtc.NewServerAPI("", "", &webrtc.Filters{Loopback: true, Networks: []string{"udp4"}})
 	if err != nil {
 		t.Fatal(err)
 	}

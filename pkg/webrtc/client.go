@@ -1,9 +1,11 @@
 package webrtc
 
 import (
+	"errors"
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
+	"time"
 )
 
 func (c *Conn) CreateOffer(medias []*core.Media) (string, error) {
@@ -49,12 +51,34 @@ func (c *Conn) CreateOffer(medias []*core.Media) (string, error) {
 }
 
 func (c *Conn) CreateCompleteOffer(medias []*core.Media) (string, error) {
+	return c.CreateCompleteOfferTimeout(medias, 0)
+}
+
+func (c *Conn) CreateCompleteOfferTimeout(medias []*core.Media, timeout time.Duration) (string, error) {
+	gathered := webrtc.GatheringCompletePromise(c.pc)
 	if _, err := c.CreateOffer(medias); err != nil {
 		return "", err
 	}
 
-	<-webrtc.GatheringCompletePromise(c.pc)
+	if err := waitForGatherComplete(gathered, timeout); err != nil {
+		return "", err
+	}
 	return c.pc.LocalDescription().SDP, nil
+}
+
+func waitForGatherComplete(gathered <-chan struct{}, timeout time.Duration) error {
+	if timeout <= 0 {
+		<-gathered
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-gathered:
+		return nil
+	case <-timer.C:
+		return errors.New("webrtc: ICE candidate gathering timed out")
+	}
 }
 
 func (c *Conn) SetAnswer(answer string) (err error) {

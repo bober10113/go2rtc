@@ -161,7 +161,7 @@ func negotiateRTC(conn *webrtc.Conn, exchange func(string) (string, error)) (exc
 		{Kind: core.KindVideo, Direction: core.DirectionRecvonly},
 		{Kind: "app"}, // Required by Nest, after audio and video.
 	}
-	offer, err := conn.CreateCompleteOffer(medias)
+	offer, err := conn.CreateCompleteOfferTimeout(medias, 10*time.Second)
 	if err != nil {
 		return false, err
 	}

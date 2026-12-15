@@ -65,6 +65,18 @@ func TestStaleDisconnectCallbackIgnored(t *testing.T) {
 	}
 }
 
+func TestICEGatheringBound(t *testing.T) {
+	start := time.Now()
+	if err := waitForGatherComplete(make(chan struct{}), 30*time.Millisecond); err == nil || time.Since(start) > time.Second {
+		t.Fatal("missing gathering completion not bounded")
+	}
+	done := make(chan struct{})
+	close(done)
+	if err := waitForGatherComplete(done, time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExpiredGraceAllowsNextDisconnect(t *testing.T) {
 	api, err := NewAPI()
 	if err != nil {
